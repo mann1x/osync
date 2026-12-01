@@ -105,7 +105,8 @@ Feature: Manage (full-screen TUI)
     And the output contains "[1/2] local:"
 
   # Ctrl+W runs `xollama tweak model` on the console against the server manage shows. A flag with a value
-  # sets that setting without questions. Tab moves from the settings list to the flags field, where Enter
+  # sets that setting without questions (typed flags go to "Every setting" while the first option, the
+  # parameter editor, is selected). Tab moves from the settings list to the flags field, where Enter
   # presses Tweak; Space returns from the console to manage once it asks, and Ctrl+Q waits for the list.
   @local @xollama
   Scenario: Ctrl+W sets an xOllama setting of the model with xollama tweak
@@ -134,11 +135,45 @@ Feature: Manage (full-screen TUI)
     And the output contains "Server: GPUs"
     And the output contains "Engine policies"
 
-  # The last option removes the settings; the confirmation keeps Cancel last (Enter), Tab moves to Remove.
+  # The last option removes the settings (the 14th: the parameters come first); the confirmation keeps Cancel last (Enter), Tab moves to Remove.
   @local @xollama
   Scenario: Ctrl+W removes the xOllama settings of the model after confirming
     Given a test model "alpha" on local
     And the model "alpha" on local has the xOllama settings '{"kv":{"v":"q8_0"}}'
-    When I open manage in a terminal and press "text:{prefix} Ctrl+W Down*12 Enter Tab Enter wait:view... Space wait:Sorting Ctrl+Q"
+    When I open manage in a terminal and press "text:{prefix} Ctrl+W Down*13 Enter Tab Enter wait:view... Space wait:Sorting Ctrl+Q"
     Then the command succeeds
     And the model "{alpha}" on local has no xOllama settings
+
+  # On Ollama, Ctrl+W opens the parameter editor: Enter edits the selected parameter (num_ctx comes first), and the
+  # save goes to a new tag named after the change. Tab moves from the list to the name, where Enter presses
+  # "Save as new"; the create runs on the console, Space returns to manage.
+  @local @ollama
+  Scenario: Ctrl+W saves a new tag that changes only the context size
+    Given a test model "alpha" on local
+    When I open manage in a terminal and press "text:{prefix} Ctrl+W Enter End Backspace*4 text:32768 Enter Tab Enter wait:view... Space wait:Sorting Ctrl+Q"
+    Then the command succeeds
+    And the model "{alpha}:latest-ctx32k" exists on local
+    And the model "{alpha}:latest-ctx32k" on local has the parameter "num_ctx" set to "32768"
+    And the model "{alpha}:latest-ctx32k" on local has the parameter "temperature" set to "0"
+    And the model "{alpha}" on local has the parameter "num_ctx" set to "2048"
+
+  # Delete removes the selected parameter (temperature, the 4th). A create FROM the model would keep it, so osync
+  # rebuilds the model from its manifest in the server's models directory. Tab moves to the name, then to the
+  # buttons Cancel and Overwrite, where Enter saves over the model itself.
+  @local @ollama @stores
+  Scenario: Ctrl+W removes a parameter of the model itself
+    Given a test model "alpha" on local
+    When I open manage in a terminal and press "text:{prefix} Ctrl+W Down*3 Delete Tab Tab Tab Enter wait:view... Space wait:Sorting Ctrl+Q"
+    Then the command succeeds
+    And the model "{alpha}" on local has no parameter "temperature"
+    And the model "{alpha}" on local has the parameter "num_ctx" set to "2048"
+
+  # On xOllama the parameter editor is the first option of Ctrl+W (Enter picks it) and lists xOllama's think budget
+  # (the 14th parameter): a share of the response room, saved over the model itself.
+  @local @xollama
+  Scenario: Ctrl+W sets the think budget of an xOllama model
+    Given a test model "alpha" on local
+    When I open manage in a terminal and press "text:{prefix} Ctrl+W Enter Down*13 Enter text:high Enter Tab Tab Tab Enter wait:view... Space wait:Sorting Ctrl+Q"
+    Then the command succeeds
+    And the model "{alpha}" on local has the parameter "think_budget" set to '"high"'
+    And the model "{alpha}" on local has the parameter "num_ctx" set to "2048"

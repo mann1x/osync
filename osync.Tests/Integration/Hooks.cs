@@ -18,6 +18,7 @@ namespace osync.Tests.Integration;
 ///   @exclusive OSYNC_TEST_EXCLUSIVE=1 (servers are dedicated to tests; e.g. "unload all")
 ///   @knownbug  documents a confirmed osync bug; excluded from the required CI job until fixed
 ///   @xollama   the local server is xOllama and the xollama CLI is on PATH (xOllama-only features: tweak)
+///   @ollama    the local server is stock Ollama (not xOllama): behavior that differs between the two
 ///   @xollamabug  documents a bug of the xOllama server itself (not osync); skipped when the local server is xOllama
 /// Scenarios without any of these tags need nothing but the osync binary.
 /// </summary>
@@ -96,6 +97,9 @@ public sealed class Hooks
         if (tags.Contains("xollama") && !(TestEnvironment.IsReachable(TestEnvironment.LocalUrl) &&
                                           TestEnvironment.IsXOllama(TestEnvironment.LocalUrl) && TestEnvironment.XOllamaCliAvailable))
             missing.Add("a local xOllama server and the xollama CLI on PATH");
+        if (tags.Contains("ollama") && !(TestEnvironment.IsReachable(TestEnvironment.LocalUrl) &&
+                                         !TestEnvironment.IsXOllama(TestEnvironment.LocalUrl)))
+            missing.Add("a local stock Ollama server");
         if (tags.Contains("exclusive") && !TestEnvironment.ExclusiveServers) missing.Add("OSYNC_TEST_EXCLUSIVE=1");
         if (needsModel && TestModelAsset.Instance == null) missing.Add(TestModelAsset.UnavailableReason ?? "test model");
 
