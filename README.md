@@ -1570,6 +1570,10 @@ v1.4.11
 - **psmonitor unloads a model**: `U` unloads the model selected with `↑/↓`, on the server it is loaded on, after a y/N question in the status bar (a generate request with `keep_alive` 0, as `ollama stop` does; `/api/embed` for an embedding-only model); the status bar says when it is done or why it failed
 - **psmonitor model details: Fit line**: how much of what was meant for VRAM is in VRAM (the engine's buffers, the KV cache's layers or cells), what did not fit and went to system RAM (buffers on the CPU, KV layers spilling, the token embedding with the engine's reason, a driver spill), and what is in RAM by design (KV window tail, pinned buffers, prompt cache). The box has up to six lines
 
+**Fixed**
+- **PowerShell tab completion works in Windows PowerShell 5.1, and old osync blocks are cleaned out of the profiles**: `osync install` and `osync setup shell completion` wrote the completion block only into the profile of the PowerShell that ran them, refused Windows PowerShell 5.1, and recognized only the current `START`/`END` block, so blocks from older versions (no markers or no header, a cmdlet-style completer without `-Native` that never applies to `osync.exe`, one even running `ollama ls`) piled up in `Microsoft.PowerShell_profile.ps1` and `profile.ps1`. Now every PowerShell profile of both editions is cleaned of every osync block, and the current `-Native` block is written once into the profile of each edition installed (Windows PowerShell 5.1 and PowerShell 7+). The user's own profile code and the file's encoding are kept. The install status reports completion as installed only when every edition has the current block and no old one is left
+- **PowerShell completion caches the model list for 30 seconds**: each Tab ran `osync ls`, over the network for a remote server; the block also no longer overwrites PowerShell's automatic `$args`
+
 v1.4.10
 
 **New**

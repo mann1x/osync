@@ -1892,28 +1892,7 @@ namespace osync
                 case "powershell core":
                 case "powershell desktop":
                 case var ps when ps.StartsWith("PowerShell", StringComparison.OrdinalIgnoreCase):
-                    // Check PowerShell profile for completion
-                    string psProfile = isWindows
-                        ? Path.Combine(homeDir, "Documents", "PowerShell", "Microsoft.PowerShell_profile.ps1")
-                        : Path.Combine(homeDir, ".config", "powershell", "Microsoft.PowerShell_profile.ps1");
-                    if (System.IO.File.Exists(psProfile))
-                    {
-                        string content = System.IO.File.ReadAllText(psProfile);
-                        if (content.Contains("# osync PowerShell completion - START") || content.Contains("# osync tab completion"))
-                            return (true, true, psProfile);
-                    }
-                    // Also check Windows PowerShell profile
-                    if (isWindows)
-                    {
-                        string wpProfile = Path.Combine(homeDir, "Documents", "WindowsPowerShell", "Microsoft.PowerShell_profile.ps1");
-                        if (System.IO.File.Exists(wpProfile))
-                        {
-                            string content = System.IO.File.ReadAllText(wpProfile);
-                            if (content.Contains("# osync PowerShell completion - START") || content.Contains("# osync tab completion"))
-                                return (true, true, wpProfile);
-                        }
-                    }
-                    return (false, true, "");
+                    return PowerShellCompletionStatus(isWindows, homeDir);
 
                 case "cmd":
                     // cmd.exe doesn't support custom tab completion
@@ -1922,6 +1901,37 @@ namespace osync
                 default:
                     return (false, false, "");
             }
+        }
+
+        /// <summary>
+        /// PowerShell completion is installed when the profile of every edition on this machine (Windows PowerShell 5.1 on
+        /// Windows, PowerShell 7+ when pwsh is on the PATH) holds the current block and no profile holds an older osync
+        /// block; otherwise `osync install` has something to fix.
+        /// </summary>
+        private (bool installed, bool canInstall, string path) PowerShellCompletionStatus(bool isWindows, string homeDir)
+        {
+            var files = PowerShellCompletion.ProfileFiles(isWindows, System.Environment.GetFolderPath(System.Environment.SpecialFolder.MyDocuments), homeDir);
+            var editions = new List<string>();
+            if (FindExecutableInPath("pwsh") != null || !isWindows) editions.Add("PowerShell");
+            if (isWindows) editions.Add("Windows PowerShell");
+
+            var installedIn = new List<string>();
+            foreach (var file in files)
+            {
+                string content = "";
+                try { if (System.IO.File.Exists(file.Path)) content = PowerShellCompletion.ReadProfile(file.Path).text; } catch { }
+                bool wanted = file.CurrentHost && editions.Contains(file.Edition);
+                if (wanted)
+                {
+                    if (!PowerShellCompletion.HasCurrentBlock(content)) return (false, true, "");
+                    installedIn.Add(file.Path);
+                }
+                else if (PowerShellCompletion.CountCompleters(content) > 0)
+                {
+                    return (false, true, "");
+                }
+            }
+            return (true, true, string.Join(", ", installedIn));
         }
 
         private (string? version, string? build) GetInstalledBinaryVersionInfo(string binaryPath)
@@ -5908,10 +5918,10 @@ namespace osync
                     string psExecutable = DetectPowerShellExecutable();
                     var (version, edition) = GetPowerShellVersion(psExecutable);
 
-                    if (version.Major < 6)
+                    if (version.Major < 5)
                     {
                         completionAvailable = false;
-                        completionWarning = $"Shell completion is not available (PowerShell {version} detected, requires 6.0+)";
+                        completionWarning = $"Shell completion is not available (PowerShell {version} detected, requires 5.1+)";
                     }
                 }
                 catch (Exception ex)
@@ -6262,121 +6272,89 @@ namespace osync
         {
             try
             {
-                // Detect which PowerShell executable to use (pwsh or powershell)
-                string psExecutable = DetectPowerShellExecutable();
+                bool isWindows = OperatingSystem.IsWindows();
+                var files = PowerShellCompletion.ProfileFiles(isWindows,
+                    System.Environment.GetFolderPath(System.Environment.SpecialFolder.MyDocuments),
+                    System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile)).ToList();
 
-                // Check PowerShell version
-                var (version, edition) = GetPowerShellVersion(psExecutable);
-
-                Console.WriteLine($"Detected: PowerShell {version} ({edition})");
-
-                // Check if version is >= 6.0
-                if (version.Major < 6)
+                // Every edition on this machine gets the block in its own profile: Windows PowerShell 5.1 and PowerShell 7+
+                // load different files, so a block in one leaves Tab dead in the other
+                var editions = new List<(string edition, string exe)>();
+                if (FindExecutableInPath("pwsh") != null) editions.Add(("PowerShell", "pwsh"));
+                if (isWindows) editions.Add(("Windows PowerShell", "powershell"));
+                if (editions.Count == 0)
                 {
-                    Out.Error("\nPowerShell version 6.0 or higher is required for completion support.");
-                    Console.WriteLine($"Current version: {version} ({edition})");
-                    Console.WriteLine("\nPowerShell Desktop 5.x does not support the ArgumentCompleter used by osync.");
-                    Console.WriteLine("\nPlease install PowerShell 7+ from:");
-                    Console.WriteLine("  https://github.com/PowerShell/PowerShell/releases");
-                    Console.WriteLine("\nOr use the interactive mode completion which works on all PowerShell versions:");
-                    Console.WriteLine("  osync  (then press TAB)");
+                    Out.Error("PowerShell (pwsh) was not found on the PATH");
                     System.Environment.Exit(1);
                 }
 
-                // Get PowerShell profile path from the detected PowerShell
-                string profilePath = GetPowerShellProfilePath(psExecutable);
-
-                if (string.IsNullOrEmpty(profilePath))
+                var targets = new List<string>();
+                foreach (var (edition, exe) in editions)
                 {
-                    Out.Error("Could not determine PowerShell profile path");
-                    System.Environment.Exit(1);
-                }
-
-                Console.WriteLine($"PowerShell profile: {profilePath}");
-
-                // Create profile directory if it doesn't exist
-                string? profileDir = Path.GetDirectoryName(profilePath);
-                if (profileDir != null && !Directory.Exists(profileDir))
-                {
-                    Directory.CreateDirectory(profileDir);
-                    Console.WriteLine($"Created profile directory: {profileDir}");
-                }
-
-                // Get completion script content
-                string completionScript = GetPowerShellCompletionScript();
-
-                // Check if profile exists
-                bool profileExists = System.IO.File.Exists(profilePath);
-                string profileContent = profileExists ? System.IO.File.ReadAllText(profilePath) : "";
-
-                // Check if osync completion is already configured
-                if (profileContent.Contains("# osync PowerShell completion - START"))
-                {
-                    Console.WriteLine("Removing existing osync completion configuration...");
-
-                    // Remove old completion block using START and END markers
-                    int startIndex = profileContent.IndexOf("# osync PowerShell completion - START");
-                    if (startIndex >= 0)
+                    var (version, _) = GetPowerShellVersion(exe);
+                    if (version.Major < 5)
                     {
-                        // Find the end marker
-                        int endIndex = profileContent.IndexOf("# osync PowerShell completion - END", startIndex);
-                        if (endIndex >= 0)
-                        {
-                            // Include the END marker line in removal
-                            endIndex = profileContent.IndexOf("\n", endIndex);
-                            if (endIndex < 0)
-                            {
-                                endIndex = profileContent.Length;
-                            }
-                            else
-                            {
-                                endIndex++; // Include the newline
-                            }
-
-                            // Remove the completion block
-                            profileContent = profileContent.Remove(startIndex, endIndex - startIndex);
-                        }
-                        else
-                        {
-                            // Old format without END marker - remove until next section or EOF
-                            int legacyEndIndex = profileContent.IndexOf("\n# ", startIndex + 1);
-                            if (legacyEndIndex < 0)
-                            {
-                                legacyEndIndex = profileContent.IndexOf("\nfunction ", startIndex + 1);
-                            }
-                            if (legacyEndIndex < 0)
-                            {
-                                legacyEndIndex = profileContent.Length;
-                            }
-                            profileContent = profileContent.Remove(startIndex, legacyEndIndex - startIndex);
-                        }
-
-                        // Remove trailing newlines
-                        profileContent = profileContent.TrimEnd('\r', '\n');
+                        Out.Warning($"{edition} {version}: completion needs PowerShell 5.1 or later, skipped");
+                        continue;
                     }
+                    // $PROFILE follows a redirected Documents folder (OneDrive), the default path does not
+                    string profile = GetPowerShellProfilePath(exe);
+                    if (string.IsNullOrEmpty(profile))
+                        profile = files.First(f => f.Edition == edition && f.CurrentHost).Path;
+                    Console.WriteLine($"Detected: {edition} {version}, profile {profile}");
+                    targets.Add(profile);
+                    string? dir = Path.GetDirectoryName(profile);
+                    files.Add(new PowerShellCompletion.ProfileFile(edition, profile, true));
+                    if (dir != null)
+                        files.Add(new PowerShellCompletion.ProfileFile(edition, Path.Combine(dir, "profile.ps1"), false));
+                }
+                if (targets.Count == 0)
+                {
+                    Out.Error("No PowerShell 5.1 or later found for completion");
+                    System.Environment.Exit(1);
                 }
 
-                // Add completion script to profile
-                string completionBlock = "\n\n" + completionScript;
-                profileContent += completionBlock;
-
-                // Write updated profile
-                System.IO.File.WriteAllText(profilePath, profileContent);
-
-                if (profileExists)
+                // Older osync versions left blocks in any of the profiles, often several copies: remove them all
+                foreach (var path in files.Select(f => f.Path).Distinct(StringComparer.OrdinalIgnoreCase)
+                             .Where(p => !targets.Contains(p, StringComparer.OrdinalIgnoreCase)))
                 {
-                    Out.Success($"Updated osync completion in profile: {profilePath}");
+                    if (!System.IO.File.Exists(path)) continue;
+                    var (text, encoding) = PowerShellCompletion.ReadProfile(path);
+                    string cleaned = PowerShellCompletion.RemoveBlocks(text, out int removed);
+                    if (removed == 0) continue;
+                    PowerShellCompletion.WriteProfile(path, cleaned, encoding);
+                    Console.WriteLine($"Removed {removed} old osync completion block{(removed == 1 ? "" : "s")} from {path}");
                 }
-                else
+
+                foreach (var profilePath in targets.Distinct(StringComparer.OrdinalIgnoreCase))
                 {
-                    Out.Success($"Created profile and added osync completion: {profilePath}");
+                    string? profileDir = Path.GetDirectoryName(profilePath);
+                    if (profileDir != null && !Directory.Exists(profileDir))
+                        Directory.CreateDirectory(profileDir);
+
+                    bool profileExists = System.IO.File.Exists(profilePath);
+                    var (text, encoding) = profileExists ? PowerShellCompletion.ReadProfile(profilePath) : ("", new UTF8Encoding(false));
+                    string updated = PowerShellCompletion.Install(text, out int removed);
+                    PowerShellCompletion.WriteProfile(profilePath, updated, encoding);
+
+                    if (removed > 1)
+                        Console.WriteLine($"Removed {removed - 1} duplicate osync completion block{(removed == 2 ? "" : "s")} from {profilePath}");
+                    if (!profileExists)
+                        Out.Success($"Created profile and added osync completion: {profilePath}");
+                    else if (removed > 0)
+                        Out.Success($"Updated osync completion in profile: {profilePath}");
+                    else
+                        Out.Success($"Added osync completion to profile: {profilePath}");
                 }
 
                 Console.WriteLine("\nTo activate completion:");
                 Console.WriteLine("  1. Restart PowerShell, or");
-                Console.WriteLine($"  2. Run: . {profilePath}");
-                Console.WriteLine("\nNote: You may need to set execution policy:");
-                Console.WriteLine("  Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser");
+                Console.WriteLine("  2. Run: . $PROFILE");
+                if (isWindows)
+                {
+                    Console.WriteLine("\nNote: You may need to set execution policy:");
+                    Console.WriteLine("  Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser");
+                }
             }
             catch (Exception ex)
             {
@@ -6761,200 +6739,7 @@ _osync_completions() {
 complete -o filenames -o noquote -F _osync_completions osync";
         }
 
-        private string GetPowerShellCompletionScript()
-        {
-            return @"# osync PowerShell completion - START
-# This script is automatically installed by 'osync install'
 
-# Function to get list of models using osync (supports both local and remote)
-function Get-OsyncModels {
-    param(
-        [string]$ServerUrl = """"
-    )
-
-    try {
-        # Build command arguments
-        $args = @(""ls"")
-        if ($ServerUrl) {
-            $args += @(""-d"", $ServerUrl)
-        }
-
-        # Execute osync ls command
-        $output = & osync $args 2>$null
-
-        if ($output -and $output.Count -gt 0) {
-            # Skip first 3 lines (version line, blank line, header line)
-            $models = $output | Select-Object -Skip 3 | ForEach-Object {
-                # Extract model name from the line (first column)
-                if ($_ -match '^\s*(\S+)') {
-                    $matches[1]
-                }
-            } | Where-Object { $_ }
-            return $models
-        }
-    }
-    catch {
-        return @()
-    }
-    return @()
-}
-
-# Register argument completer for osync (native executable)
-Register-ArgumentCompleter -Native -CommandName osync -ScriptBlock {
-    param($wordToComplete, $commandAst, $cursorPosition)
-
-    $commands = @('cp', 'copy', 'ls', 'list', 'rm', 'remove', 'del', 'delete', 'update', 'show', 'run', 'chat', 'ps', 'load', 'unload')
-
-    # Get all words in the command line
-    $words = $commandAst.ToString() -split '\s+'
-
-    # If we're completing the first argument (command)
-    if ($words.Count -eq 1 -or ($words.Count -eq 2 -and $wordToComplete)) {
-        $commands | Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-            [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
-        }
-        return
-    }
-
-    # Get the command (first argument after osync)
-    $command = $words[1]
-
-    # Extract remote server URL if present (look for http:// or https://)
-    $serverUrl = """"
-    foreach ($word in $words) {
-        if ($word -match '^https?://') {
-            $serverUrl = $word
-            break
-        }
-    }
-
-    # Get models for completion (from local or remote server)
-    $models = Get-OsyncModels -ServerUrl $serverUrl
-
-    # Complete based on command
-    switch ($command) {
-        { $_ -in @('cp', 'copy') } {
-            if ($wordToComplete -like '-*') {
-                @('-bt', '-BufferSize', '-d') | Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
-                }
-            }
-            else {
-                $models | Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', ""Model: $_"")
-                }
-            }
-        }
-
-        { $_ -in @('ls', 'list') } {
-            if ($wordToComplete -like '-*') {
-                @('--size', '--sizeasc', '--time', '--timeasc', '-d') | Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
-                }
-            }
-            else {
-                $models | Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', ""Model: $_"")
-                }
-            }
-        }
-
-        { $_ -in @('rm', 'remove', 'del', 'delete') } {
-            if ($wordToComplete -like '-*') {
-                @('-d') | Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
-                }
-            }
-            else {
-                $models | Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', ""Model: $_"")
-                }
-            }
-        }
-
-        'update' {
-            if ($wordToComplete -like '-*') {
-                @('-d') | Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
-                }
-            }
-            else {
-                $models | Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', ""Model: $_"")
-                }
-            }
-        }
-
-        'show' {
-            if ($wordToComplete -like '-*') {
-                @('--license', '--modelfile', '--parameters', '--system', '--template', '-v', '--verbose', '-d') |
-                    Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
-                }
-            }
-            else {
-                $models | Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', ""Model: $_"")
-                }
-            }
-        }
-
-        { $_ -in @('run', 'chat') } {
-            if ($wordToComplete -like '-*') {
-                @('-d', '--verbose', '--no-wordwrap', '--format', '--keepalive', '--dimensions', '--think', '--hide-thinking', '--insecure', '--truncate') |
-                    Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
-                }
-            }
-            else {
-                $models | Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', ""Model: $_"")
-                }
-            }
-        }
-
-        'ps' {
-            if ($wordToComplete -like '-*') {
-                @('-d') | Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
-                }
-            }
-        }
-
-        'load' {
-            if ($wordToComplete -like '-*') {
-                @('-d') | Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
-                }
-            }
-            else {
-                $models | Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', ""Model: $_"")
-                }
-            }
-        }
-
-        'unload' {
-            if ($wordToComplete -like '-*') {
-                @('-d') | Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', $_)
-                }
-            }
-            else {
-                $models | Where-Object { $_ -like ""$wordToComplete*"" } | ForEach-Object {
-                    [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', ""Model: $_"")
-                }
-            }
-        }
-
-        default {
-            # No completion
-        }
-    }
-}
-
-# osync PowerShell completion - END";
-        }
     }
     internal class Program
     {
