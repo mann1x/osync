@@ -1305,8 +1305,10 @@ osync manage myserver/                    # trailing slash
 - **Ctrl+O** - Cycle sort order
 - **Ctrl+T** - Choose the theme (live preview, saved)
 - **Ctrl+E** - Settings: local server and color mode (saved)
-- **Ctrl+W** - Tweak (xOllama servers): change the model's xOllama settings (see below)
+- **Ctrl+W** - Tweak: change the model's parameters (context size, sampling, think budget), and on xOllama its xOllama settings (see below)
 - **Ctrl+Q** - Quit
+
+**Parameters:** **Ctrl+W** on a model lists every parameter it can have, with the model's value or `-` when it has none: the context size (`num_ctx`), `num_predict`, the sampling parameters (`temperature`, `top_k`, `top_p`, `min_p`, `repeat_penalty`, `repeat_last_n`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`), the runner's (`num_batch`, `num_gpu`, `main_gpu`, `num_thread`, `use_mmap`) and, on xOllama, the think budget (`think_budget`: a number of tokens, or `minimal`, `low`, `medium`, `high`, `max` for a share of the response room), `think_budget_message` and `draft_num_predict`. Enter changes the selected one (the dialog explains it and checks the value), Delete removes it. **Save as new** (Enter in the name field) creates a new tag and leaves the model as it is; the name follows what changed, so a model that only gets a bigger context is offered as `qwen3:8b-ctx32k`. **Overwrite** changes the model itself. Changes and additions are a create from the model, which keeps everything else (weights, template, xOllama settings); a removal rebuilds the model from its manifest, so it needs a server on this machine whose models folder osync sees. On an xOllama server the parameters are the first option of the tweak dialog (Enter opens them); typed flags still go to `xollama tweak`.
 
 **Tweak (xOllama):** xOllama keeps settings of its own in the model: engine, KV cache types, dynamic slots, DCA, session affinity and prefix pooling, council, GPU/devices, speculative decoding. They are listed in the model details (Enter), and on an xOllama server **Ctrl+W** changes them for the model under the cursor, or for each selected model. Pick what to change (every setting, or one group such as KV cache, council, the engine policies or the media engines), show what the model runs with (its own settings and the server's defaults), or remove the settings. You can also type flags: a flag with a value is set without questions, e.g. `--kv-k=q8_0 --kv-v=q8_0` or `--council=on`.
 
@@ -1554,6 +1556,11 @@ osync mv qwen2 qwen2-7b:dev
 > None
 
 ## Changelog
+
+v1.4.11
+
+**New**
+- **`manage` edits a model's parameters**: Ctrl+W lists the context size, the sampling parameters, the runner's and, on xOllama, the think budget (`think_budget`, `think_budget_message`, `draft_num_predict`) with the model's values; Enter changes one, Delete removes one, and the result is saved as a new tag (named after the change, e.g. `qwen3:8b-ctx32k`) or over the model. Works on Ollama and xOllama servers, local or remote (a removal needs the server's models folder on this machine)
 
 v1.4.10
 

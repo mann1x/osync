@@ -117,6 +117,30 @@ public sealed class ModelSteps
         node!.ToString().Should().Be(value, "the xOllama config after:\n{0}", _state.LastResult);
     }
 
+    /// <summary>A PARAMETER of the model, as /api/show prints it (strings quoted: "high"; several stop lines joined by " ").</summary>
+    [Then("the model {string} on {word} has the parameter {string} set to {string}")]
+    public async Task ThenTheModelHasTheParameter(string model, string server, string name, string value)
+    {
+        var parameters = await ParametersAsync(model, server);
+        parameters.Should().ContainKey(name, "{0} should state {1} after:\n{2}", model, name, _state.LastResult);
+        parameters[name].Should().Be(value, "the parameters after:\n{0}", _state.LastResult);
+    }
+
+    [Then("the model {string} on {word} has no parameter {string}")]
+    public async Task ThenTheModelHasNoParameter(string model, string server, string name) =>
+        (await ParametersAsync(model, server)).Should().NotContainKey(name, "the parameters after:\n{0}", _state.LastResult);
+
+    private async Task<Dictionary<string, string>> ParametersAsync(string model, string server)
+    {
+        var show = await ScenarioState.Api(server).ShowAsync(_state.Resolve(model));
+        return (show["parameters"]?.ToString() ?? "")
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(line => line.Split(' ', 2, StringSplitOptions.TrimEntries))
+            .Where(parts => parts.Length == 2)
+            .GroupBy(parts => parts[0])
+            .ToDictionary(g => g.Key, g => string.Join(" ", g.Select(parts => parts[1].Trim())));
+    }
+
     /// <summary>Gives the model an xOllama config (JSON), the way `xollama tweak` writes one.</summary>
     [Given("the model {string} on {word} has the xOllama settings {string}")]
     public async Task GivenTheModelHasTheXOllamaSettings(string model, string server, string json) =>
