@@ -1555,6 +1555,12 @@ osync mv qwen2 qwen2-7b:dev
 
 ## Changelog
 
+v1.4.11
+
+**Fixed**
+- **PowerShell tab completion works in Windows PowerShell 5.1, and old osync blocks are cleaned out of the profiles**: `osync install` and `osync setup shell completion` wrote the completion block only into the profile of the PowerShell that ran them, refused Windows PowerShell 5.1, and recognized only the current `START`/`END` block, so blocks from older versions (no markers or no header, a cmdlet-style completer without `-Native` that never applies to `osync.exe`, one even running `ollama ls`) piled up in `Microsoft.PowerShell_profile.ps1` and `profile.ps1`. Now every PowerShell profile of both editions is cleaned of every osync block, and the current `-Native` block is written once into the profile of each edition installed (Windows PowerShell 5.1 and PowerShell 7+). The user's own profile code and the file's encoding are kept. The install status reports completion as installed only when every edition has the current block and no old one is left
+- **PowerShell completion caches the model list for 30 seconds**: each Tab ran `osync ls`, over the network for a remote server; the block also no longer overwrites PowerShell's automatic `$args`
+
 v1.4.10
 
 **New**
