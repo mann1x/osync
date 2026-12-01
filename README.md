@@ -591,7 +591,7 @@ osync psmonitor -d 192.168.0.100:22434 -d 192.168.0.100:11434
 **Options:**
 
 - `-d <url>` - Server URL or alias (default: local). A server on another machine is shown in remote mode
-- A second `-d <url>` (or `-d2`, `--secondary`) - A second server whose loaded models get a table of their own under the first server's, so a model loaded on the other instance (and taking VRAM) is not missed. Either server can be Ollama or xOllama; each shows what its own API reports. `↑/↓` moves through both tables and `U` unloads the selected model on the server it is loaded on
+- A second `-d <url>` (or `-d2`, `--secondary`) - A second server whose loaded models get a table of their own under the first server's, so a model loaded on the other instance (and taking VRAM) is not missed. Either server can be Ollama or xOllama; each shows what its own API reports. `↑/↓` moves through both tables and `U` unloads the selected model on the server it is loaded on, after a y/N question
 - `-L <interval>` - Refresh interval (default: 5s). Supports: 5, 5s, 30s, 1m, 5m, 1h30m
 - `-Hi, --history <duration>` - Initial graph history duration (default: 5m). Plain integers are treated as minutes (e.g., -Hi 10 = 10 minutes). Supports: 1m, 30m, 1h, 1h30m
 
@@ -1567,7 +1567,7 @@ v1.4.11
 **New**
 
 - **ps and psmonitor list a second server's models**: a second `-d` (`osync psmonitor -d host:22434 -d host:11434`, also `-d2` / `--secondary`) adds a table with the models loaded on another server, typically a plain Ollama next to xOllama (either way round), so a model loaded on the other instance and taking VRAM is no longer missed. Each server is read through its own API (`/api/ps` on Ollama, the xOllama extras where it is xOllama). `osync ps` lists the second server even when the first one does not answer
-- **psmonitor unloads a model**: `U` unloads the model selected with `↑/↓`, on the server it is loaded on (a generate request with `keep_alive` 0, as `ollama stop` does; `/api/embed` for an embedding-only model); the status bar says when it is done or why it failed
+- **psmonitor unloads a model**: `U` unloads the model selected with `↑/↓`, on the server it is loaded on, after a y/N question in the status bar (a generate request with `keep_alive` 0, as `ollama stop` does; `/api/embed` for an embedding-only model); the status bar says when it is done or why it failed
 - **psmonitor model details: Fit line**: how much of what was meant for VRAM is in VRAM (the engine's buffers, the KV cache's layers or cells), what did not fit and went to system RAM (buffers on the CPU, KV layers spilling, the token embedding with the engine's reason, a driver spill), and what is in RAM by design (KV window tail, pinned buffers, prompt cache). The box has up to six lines
 
 v1.4.10

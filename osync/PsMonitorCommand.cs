@@ -190,6 +190,12 @@ public partial class PsMonitorUI
 
     private void HandleKey(ConsoleKeyInfo key)
     {
+        // the answer to "Unload ...? y/N" (U)
+        if (AnswerUnload(key))
+        {
+            _needsRedraw = true;
+            return;
+        }
         switch (key.Key)
         {
             case ConsoleKey.Q:
@@ -312,7 +318,7 @@ public partial class PsMonitorUI
                 "[yellow]Q[/]            Quit monitor (Esc too, when no model is selected)\n" +
                 "[yellow]Up/Down[/]      Select a loaded model: its details open under the table\n" +
                 "[yellow]Esc[/]          Close the details\n" +
-                "[yellow]U[/]            Unload the selected model (on the server it is loaded on)\n" +
+                "[yellow]U[/]            Unload the selected model on the server it is loaded on (asks y/N)\n" +
                 "[yellow]P[/]            Pause/Resume updates\n" +
                 "[yellow]H[/]            Show this help\n" +
                 "[yellow]Left/Right[/]   Adjust graph history (+/- 1 min)\n" +
@@ -481,10 +487,11 @@ public partial class PsMonitorUI
                 {
                     // Use shorter left text
                     leftText = $" {pauseText} | {_refreshIntervalSeconds}s | {_historyMinutes}m";
-                    if (message != null && leftText.Length + 3 + message.Length + 2 + rightLen <= width)
+                    // a message is cut in the middle rather than left out: its end ("? y/N") is the part to answer
+                    var room = width - leftText.Length - 3 - 2 - rightLen;
+                    message = message != null && room >= 12 ? FitMessage(message, room) : null;
+                    if (message != null)
                         leftText += $" | {message}";
-                    else
-                        message = null;
                     leftLen = leftText.Length;
                     totalNeeded = leftLen + 2 + rightLen;
                 }
@@ -531,6 +538,15 @@ public partial class PsMonitorUI
             }
         }
         catch { }
+    }
+
+    /// <summary>The message cut in the middle ("Unload osync-te…:latest from http://h:11434? y/N") to at most <paramref name="room"/> characters.</summary>
+    internal static string FitMessage(string message, int room)
+    {
+        if (message.Length <= room) return message;
+        var tail = (room - 1) * 2 / 3;
+        var head = room - 1 - tail;
+        return message[..head] + "…" + message[^tail..];
     }
 
     private string CreateProgressBarString(double percent, int width, string color)

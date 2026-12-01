@@ -66,14 +66,14 @@ Feature: psmonitor
 
   # A second -d lists the models loaded on another server (typically a plain Ollama next to xOllama, or the
   # reverse) in a table of their own. Up/Down move through both tables; U unloads the selected model on the
-  # server it is loaded on, and only there
+  # server it is loaded on, and only there, after a y/N question
   @remote1 @peer
   Scenario: A secondary server's models are listed and U unloads the selected one there
     Given a test model "first" on remote1
     And the model "{first}" is loaded on remote1
     And a test model "second" on peer
     And the model "{second}" is loaded on peer
-    When I open psmonitor on remote1 with peer as secondary in a terminal and press "wait:Secondary wait:second:latest Down Down wait:Esc=Close text:u wait:Unloaded text:q"
+    When I open psmonitor on remote1 with peer as secondary in a terminal and press "wait:Secondary wait:second:latest Down Down wait:Esc=Close text:u wait:y/N text:y wait:Unloaded text:q"
     Then the command succeeds
     And the output contains "first:latest"
     And the output contains "second:latest"
@@ -89,4 +89,14 @@ Feature: psmonitor
     When I open psmonitor on remote1 as a remote server in a terminal and press "wait:Q4_0 text:u wait:Select text:q"
     Then the command succeeds
     And the output contains "Select a model with Up/Down first"
+    And the model "{runner}" is loaded on remote1
+
+  # U asks first: any key but y cancels and the model stays loaded
+  @remote1
+  Scenario: Answering no to U keeps the model loaded
+    Given a test model "runner" on remote1
+    And the model "{runner}" is loaded on remote1
+    When I open psmonitor on remote1 as a remote server in a terminal and press "wait:Q4_0 Down wait:Esc=Close text:u wait:y/N text:n wait:cancelled text:q"
+    Then the command succeeds
+    And the output contains "cancelled"
     And the model "{runner}" is loaded on remote1

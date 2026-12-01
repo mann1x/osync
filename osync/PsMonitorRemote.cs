@@ -108,7 +108,10 @@ public partial class PsMonitorUI
         return Math.Clamp(at + step, 0, models.Count - 1);
     }
 
-    /// <summary>U: unloads the selected model on the server it is loaded on, in the background.</summary>
+    // U asks first: the model and server waiting for y (any other key cancels)
+    private (string Name, RemoteServerMonitor Monitor, string Host)? _pendingUnload;
+
+    /// <summary>U: asks whether to unload the selected model on the server it is loaded on (y/N).</summary>
     private void UnloadSelected()
     {
         var name = _selectedModel;
@@ -118,13 +121,32 @@ public partial class PsMonitorUI
             ShowStatus("Select a model with Up/Down first, then U unloads it");
             return;
         }
-        ShowStatus($"Unloading {name}...", 60);
+        var host = _selectedOnSecondary ? _secondaryHost! : _ollamaHost;
+        _pendingUnload = (name, monitor, host);
+        ShowStatus($"Unload {name} from {host}? y/N", 3600);
+    }
+
+    /// <summary>
+    /// The key after U: y unloads the model, in the background; any other key cancels (and does nothing else).
+    /// Returns false when no unload was waiting for an answer.
+    /// </summary>
+    private bool AnswerUnload(ConsoleKeyInfo key)
+    {
+        if (_pendingUnload is not { } pending) return false;
+        _pendingUnload = null;
+        if (key.Key != ConsoleKey.Y)
+        {
+            ShowStatus($"Unload of {pending.Name} cancelled", 3);
+            return true;
+        }
+        ShowStatus($"Unloading {pending.Name}...", 60);
         _ = Task.Run(async () =>
         {
-            var error = await monitor.UnloadAsync(name);
-            ShowStatus(error == null ? $"Unloaded {name}" : $"Could not unload {name}: {error}");
+            var error = await pending.Monitor.UnloadAsync(pending.Name);
+            ShowStatus(error == null ? $"Unloaded {pending.Name}" : $"Could not unload {pending.Name}: {error}");
             _collectNow = true;
         });
+        return true;
     }
 
     /// <summary>The selected model's details, from the last snapshot; null when nothing is selected or it was unloaded.</summary>

@@ -23,6 +23,15 @@ public class PsSecondaryTests
     public void SecondDestinationBecomesSecondary(string input, string expected) =>
         string.Join(' ', Program.SecondDestinationAsSecondary(input.Split(' '))).Should().Be(expected);
 
+    [Fact]
+    public void FitMessage_CutsTheMiddleAndKeepsTheQuestion()
+    {
+        var message = "Unload osync-test-1234567890-001-runner:latest from http://localhost:11435? y/N";
+        PsMonitorUI.FitMessage(message, 200).Should().Be(message);
+        var cut = PsMonitorUI.FitMessage(message, 40);
+        cut.Should().HaveLength(40).And.StartWith("Unload").And.EndWith("? y/N").And.Contain("…");
+    }
+
     [Theory]
     [InlineData("""{"error":"model 'x' not found"}""", 404, "model 'x' not found")]
     [InlineData("not json", 500, "HTTP 500")]
