@@ -54,6 +54,7 @@ Scenario tags declare requirements; a scenario whose requirements are missing is
 | `@exclusive` | `OSYNC_TEST_EXCLUSIVE=1`: the remote servers are dedicated to tests (e.g. "unload all") |
 | `@tty` | Runs osync in a pseudo terminal (`script(1)`, Linux only) and types keys once the screen shows the ready text: interactive commands such as `manage` (`Manage.feature`). Keys go 500 ms apart; `wait:TEXT` waits for TEXT to appear after the previous key, for a key that must reach a program that is not ready yet (manage coming back after a console action) |
 | `@xollama` | The local server is xOllama and the `xollama` CLI is on PATH: xOllama-only features (manage's Ctrl+W tweak) |
+| `@ollama` | The local server is stock Ollama (not xOllama): behavior that differs between the two (manage's Ctrl+W opens the parameter editor directly) |
 | `@xollamabug` | Documents a bug of the xOllama server itself (not osync); the scenario is skipped when the local server is xOllama. Remove the tag once the pinned xOllama release fixes it. |
 | `@knownbug` | Documents a confirmed, not yet fixed osync bug. Excluded from the required CI step and reported separately; remove the tag in the PR that fixes it. |
 

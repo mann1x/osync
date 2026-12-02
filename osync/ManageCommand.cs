@@ -1052,7 +1052,8 @@ namespace osync
             "  L  load into memory                             K  unload from memory\n" +
             "  X  loaded models (ps)                           O  sort order\n" +
             "  T  theme (saved in the settings file)           E  settings: server, colors\n" +
-            "  W  tweak: xOllama settings of the model, or of a server on this machine (xollama CLI)\n" +
+            "  W  tweak: the model's parameters (context size, sampling, think budget), saved as a new tag or\n" +
+            "     over the model; on xOllama also its xOllama settings, or a server on this machine (xollama CLI)\n" +
             "  Q  quit\n" +
             "\n" +
             "In the list: [X] = selected, " + LoadedMarker + " = loaded in memory.";
@@ -1074,13 +1075,12 @@ namespace osync
                 left.Add(new("=server  ", C(t.BarText)));
             }
             left.Add(new("Ctrl+", C(t.BarText)));
-            // Tweak (xOllama's model settings) only where it applies, early enough to fit on narrow terminals
-            var xollama = IsXOllamaServer;
+            // Tweak (model parameters, and xOllama's settings), early enough to fit on narrow terminals
             foreach (var (key, label) in Shortcuts)
             {
                 left.Add(new(" " + key, C(t.BarAccent), true));
                 left.Add(new("=" + label, C(t.BarText)));
-                if (key == "s" && xollama)
+                if (key == "s")
                 {
                     left.Add(new(" w", C(t.BarAccent), true));
                     left.Add(new("=tweak", C(t.BarText)));
@@ -2124,14 +2124,27 @@ namespace osync
             var local = XOllamaTweak.IsOnThisMachine(url);
             if (models.Count == 0 && !local) return;
 
+            // The model's own parameters (num_ctx, sampling, think budget): one model with an LLM, on any server
+            var parametersModel = models.Count == 1 && !isBatch && !models[0].IsMediaOnly ? models[0] : null;
             if (!IsXOllamaServer)
             {
-                ShowInfo("Tweak", $"Tweak changes xOllama's own settings,\nand {new Uri(url).Authority} is not an xOllama server.");
+                if (parametersModel != null)
+                    EditParameters(parametersModel, false);
+                else if (models.Count > 0)
+                    ShowInfo("Tweak", isBatch
+                        ? "The parameters are changed one model at a time:\nunselect the models and move to the one to change."
+                        : $"{models[0].Name} is a media model: it has no LLM parameters.");
                 return;
             }
             var cli = OllamaServer.XOllamaCli;
             if (cli == null)
             {
+                if (parametersModel != null)
+                {
+                    // Without the xollama CLI only the parameters can be changed
+                    EditParameters(parametersModel, true);
+                    return;
+                }
                 ShowError("Tweak runs the xollama CLI (xollama tweak), which is not on PATH.\n" +
                           "Install xOllama on this machine, or set OSYNC_XOLLAMA_CLI to its path.");
                 return;
@@ -2140,12 +2153,16 @@ namespace osync
             // The model options (none without a model), then the server's own: xOllama takes changes to those
             // only from its own machine
             // A speech model also gets the voice picker, after the model options (so they keep their places)
-            var voiceScope = models.Count == 1 && !isBatch && models[0].Kinds.Contains("tts") ? XOllamaTweak.Scopes.Length : -1;
-            var scopes = (models.Count > 0 ? XOllamaTweak.Scopes : Array.Empty<XOllamaTweak.Scope>())
+            // The model's parameters come first (osync edits them, not the xollama CLI), so the rest move down one
+            var parametersScope = parametersModel != null ? 0 : -1;
+            var offset = parametersModel != null ? 1 : 0;
+            var voiceScope = models.Count == 1 && !isBatch && models[0].Kinds.Contains("tts") ? offset + XOllamaTweak.Scopes.Length : -1;
+            var scopes = (parametersModel != null ? new[] { ParametersScope } : Array.Empty<XOllamaTweak.Scope>())
+                .Concat(models.Count > 0 ? XOllamaTweak.Scopes : Array.Empty<XOllamaTweak.Scope>())
                 .Concat(voiceScope >= 0 ? new[] { XOllamaTweak.VoiceScope } : Array.Empty<XOllamaTweak.Scope>())
                 .Concat(local ? XOllamaTweak.ServerScopes : Array.Empty<XOllamaTweak.Scope>())
                 .ToArray();
-            var clearScope = models.Count > 0 ? XOllamaTweak.ClearScope : -1;
+            var clearScope = models.Count > 0 ? offset + XOllamaTweak.ClearScope : -1;
 
             var title = models.Count == 0 ? $"Tweak - {new Uri(url).Authority}"
                 : isBatch ? $"Tweak - {models.Count} models" : $"Tweak - {models[0].Name}";
@@ -2215,6 +2232,14 @@ namespace osync
             if (RunDialog(dialog) != 1 || selector.Value is not int index) return;
             var scope = scopes[index];
             var extra = flagsField.Text.Trim();
+            // Typed flags are xollama tweak's: with the parameters selected (the default) they go to "Every setting"
+            if (index == parametersScope && extra.Length > 0)
+                scope = XOllamaTweak.Scopes[0];
+            else if (index == parametersScope)
+            {
+                EditParameters(models[0], true);
+                return;
+            }
             if (index == voiceScope)
             {
                 PickVoice(models[0], cli, url);
@@ -2251,6 +2276,282 @@ namespace osync
                 }
                 return models[0].Name;
             });
+        }
+
+        /// <summary>The first option of the tweak dialog for one model: osync's own parameter editor.</summary>
+        private static readonly XOllamaTweak.Scope ParametersScope =
+            new("Parameters: context size, sampling, think budget - saved as a new tag or over the model", "parameters");
+
+        /// <summary>
+        /// The parameter editor: every parameter (context size, sampling, xOllama's think budget, runner) with the
+        /// model's value, changed one at a time (Enter; an empty value or Delete removes it), then saved as a new
+        /// tag (named after what changed, "qwen3:8b-ctx32k") or over the model itself.
+        /// </summary>
+        private void EditParameters(ManageModelInfo model, bool xollama)
+        {
+            if (_app == null) return;
+            var url = ServerUrl;
+            Dictionary<string, object> current;
+            try
+            {
+                // Off the UI thread: awaiting on Terminal.Gui's synchronization context would deadlock
+                using var show = Task.Run(() => RelayCopy.ShowAsync(url, model.Name)).GetAwaiter().GetResult();
+                if (show == null)
+                {
+                    ShowError($"The server did not describe {model.Name} (/api/show failed).");
+                    return;
+                }
+                current = ModelParameters.FromShow(
+                    show.RootElement.TryGetProperty("parameters", out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null);
+            }
+            catch (Exception ex)
+            {
+                ShowError($"Could not read the parameters of {model.Name}: {ex.InnerException?.Message ?? ex.Message}");
+                return;
+            }
+
+            // The table's parameters, then any other the model states (an older name), so nothing it has is hidden
+            var names = ModelParameters.For(xollama).Select(d => d.Name).ToList();
+            names.AddRange(current.Keys.Where(k => !names.Contains(k)).Order(StringComparer.Ordinal));
+            var edits = new Dictionary<string, object?>();
+            object? ValueOf(string name) => edits.TryGetValue(name, out var e) ? e : current.GetValueOrDefault(name);
+            ModelParameters.Definition DefinitionOf(string name) => ModelParameters.DefinitionOf(name, current.GetValueOrDefault(name));
+
+            var dialog = NewDialog($"Parameters - {model.Name}", 86);
+            var width = Math.Min(86, Math.Max(20, ScreenWidth - 2)) - 4;
+            var nameWidth = Math.Max(14, names.Max(n => n.Length));
+            string Row(string name)
+            {
+                var changed = ModelParameters.Changes(current, edits).ContainsKey(name);
+                var value = ValueOf(name);
+                var text = value == null ? "-" : ModelParameters.Format(value).ReplaceLineEndings(" ");
+                var room = Math.Max(8, width - nameWidth - 6);
+                if (text.Length > room) text = text[..(room - 3)] + "...";
+                return $"{(changed ? "*" : " ")} {name.PadRight(nameWidth)}  {text}";
+            }
+
+            var screenHeight = _app.Screen.Height;
+            // Rows: intro, list, gap, help (2), gap, the name (2), borders and buttons (5)
+            var listHeight = Math.Clamp(screenHeight - 13, 3, names.Count);
+            int y = 0;
+            dialog.Add(NewLabel("Enter changes the selected parameter, Delete removes it (- = not set, * = changed).", 0, y++));
+            var rows = new ObservableCollection<string>(names.Select(Row));
+            var list = new ListView
+            {
+                X = 0,
+                Y = y,
+                Width = Dim.Fill(),
+                Height = listHeight,
+                KeystrokeNavigator = null,
+                HotKeySpecifier = NoHotKey
+            };
+            list.SetSource(rows);
+            list.SelectedItem = 0;
+            dialog.Add(list);
+            y += listHeight + 1;
+            var help = NewLabel("", 0, y);
+            help.Width = Dim.Fill();
+            help.Height = 2;
+            dialog.Add(help);
+            y += 3;
+
+            // Two ways to save, as buttons: "Save as new" (the default, Enter) keeps the model as it is, "Overwrite"
+            // changes the model itself
+            dialog.Add(NewLabel($"Save as new: a new model (tag) with this name; Overwrite: changes {model.Name} itself.", 0, y++));
+            var nameField = NewField(model.Name, 0, y);
+            dialog.Add(nameField);
+
+            // The new name follows the changes ("-ctx32k") until it is typed
+            var nameTyped = false;
+            var settingName = false;
+            void SuggestName()
+            {
+                if (nameTyped) return;
+                settingName = true;
+                nameField.Text = ModelParameters.SuggestName(model.Name, ModelParameters.Changes(current, edits));
+                settingName = false;
+            }
+            nameField.TextChanged += (_, _) =>
+            {
+                if (!settingName) nameTyped = true;
+            };
+            SuggestName();
+
+            void ShowHelp()
+            {
+                if (list.SelectedItem is not int i || i < 0 || i >= names.Count) return;
+                var definition = DefinitionOf(names[i]);
+                help.Text = string.Join("\n", Wrap($"{definition.Name} ({definition.Group}): {definition.Help}", width).Take(2));
+            }
+            list.ValueChanged += (_, _) => ShowHelp();
+            ShowHelp();
+
+            void Refresh(int index)
+            {
+                rows[index] = Row(names[index]);
+                SuggestName();
+            }
+
+            void SetValue(int index, object? value)
+            {
+                var name = names[index];
+                if (value == null && !current.ContainsKey(name)) edits.Remove(name);
+                else edits[name] = value;
+                Refresh(index);
+            }
+
+            list.Accepting += (_, e) =>
+            {
+                e.Handled = true;   // Enter edits the row instead of saving
+                if (list.SelectedItem is int i && i >= 0 && i < names.Count && AskValue(model.Name, DefinitionOf(names[i]), ValueOf(names[i]), width) is { } answer)
+                    SetValue(i, answer.Value);
+            };
+            list.KeyDown += (_, key) =>
+            {
+                if (key.KeyCode is not (KeyCode.Delete or KeyCode.Backspace) || list.SelectedItem is not int i || i < 0 || i >= names.Count) return;
+                key.Handled = true;
+                SetValue(i, null);
+            };
+
+            byte[]? rebuildManifest = null;
+            bool CanSave(bool overwrite)
+            {
+                var changes = ModelParameters.Changes(current, edits);
+                if (changes.Count == 0)
+                {
+                    ShowError("Nothing is changed yet: select a parameter and press Enter to change it.");
+                    return false;
+                }
+                overwrite |= ModelParameters.SameModel(nameField.Text, model.Name);
+                if (!overwrite)
+                {
+                    if (ModelParameters.NameError(nameField.Text) is { } error)
+                    {
+                        ShowError(error);
+                        return false;
+                    }
+                    var existing = _allModels.FirstOrDefault(m => ModelParameters.SameModel(m.Name, nameField.Text));
+                    // Enter presses the last button: keep Cancel there
+                    if (existing != null && MessageBox.ErrorQuery(_app, "Replace model",
+                            $"{existing.Name} already exists.\nReplace it with {model.Name} and these parameters?", "Replace", "Cancel") != 0)
+                        return false;
+                }
+                rebuildManifest = null;
+                if (changes.Any(c => c.Value == null))
+                {
+                    // A create FROM the model keeps every parameter it does not name: a removal rebuilds it from its
+                    // manifest, which must be the server's own (same digest)
+                    rebuildManifest = XOllamaTweak.IsOnThisMachine(url)
+                        ? ModelParameters.ServerManifest(_program.ollama_models, model.Name, model.FullDigest)
+                        : null;
+                    if (rebuildManifest == null)
+                    {
+                        ShowError("Removing a parameter rebuilds the model from its files, which osync reads only for a server " +
+                                  $"on this machine whose models folder it sees ({_program.ollama_models}).\n" +
+                                  "Set the parameter to the value you want instead.");
+                        return false;
+                    }
+                }
+                return true;
+            }
+            dialog.Validate = () => CanSave(false);
+            var overwriteButton = NewButton("Overwrite");
+            overwriteButton.Accepting += (_, e) =>
+            {
+                // Not the last button, so the dialog does not validate it: keep the dialog open when it cannot save
+                if (!CanSave(true)) e.Handled = true;
+            };
+            dialog.AddButton(NewButton("Cancel"));
+            dialog.AddButton(overwriteButton);
+            dialog.AddButton(NewButton("Save as new"));
+            list.SetFocus();
+
+            var pressed = RunDialog(dialog);
+            if (pressed is not (1 or 2)) return;
+            var finalChanges = ModelParameters.Changes(current, edits);
+            var destination = pressed == 1 ? model.Name : nameField.Text.Trim();
+            var manifest = rebuildManifest;
+            var modelsDir = _program.ollama_models;
+            var apiKey = xollama ? XOllamaTweak.ApiKey() : null;
+            RequestConsoleAction(token =>
+            {
+                var summary = ModelParameters.Describe(finalChanges);
+                Out.StatusLine(ModelParameters.SameModel(destination, model.Name)
+                    ? $"\nChanging the parameters of '{model.Name}' on {url}: {summary}"
+                    : $"\nCreating '{destination}' from '{model.Name}' on {url}: {summary}");
+                Dictionary<string, object> request;
+                if (manifest != null)
+                {
+                    using var show = Task.Run(() => RelayCopy.ShowAsync(url, model.Name)).GetAwaiter().GetResult();
+                    request = ModelParameters.RebuildRequest(destination, manifest,
+                        digest => ModelStore.BlobPath(modelsDir, digest) is var path && File.Exists(path) ? File.ReadAllBytes(path) : null,
+                        show?.RootElement, ModelParameters.Apply(current, finalChanges));
+                }
+                else
+                {
+                    request = ModelParameters.MergeRequest(destination, model.Name, finalChanges);
+                }
+                Task.Run(() => ModelParameters.CreateAsync(url, request, apiKey, token)).GetAwaiter().GetResult();
+                Out.Success(ModelParameters.SameModel(destination, model.Name)
+                    ? $"'{model.Name}' now runs with {summary}"
+                    : $"Created '{destination}': '{model.Name}' with {summary}");
+                return ModelStore.Parse(destination)?.Display ?? destination;
+            });
+        }
+
+        /// <summary>
+        /// Asks for one parameter's value. Null when cancelled; otherwise the value to save, whose Value is null when
+        /// the field was left empty (remove it).
+        /// </summary>
+        private (object? Value, bool Ok)? AskValue(string modelName, ModelParameters.Definition definition, object? value, int width)
+        {
+            if (_app == null) return null;
+            var dialog = NewDialog($"{definition.Name} - {modelName}", 80);
+            var y = 0;
+            foreach (var line in Wrap(definition.Help, Math.Min(width, 76)))
+                dialog.Add(NewLabel(line, 0, y++));
+            y++;
+            dialog.Add(NewLabel(value == null ? "Value (not set now; empty leaves it unset):" : "Value (empty removes it):", 0, y++));
+            var field = NewField(ModelParameters.Format(value), 0, y);
+            dialog.Add(field);
+            object? parsed = null;
+            dialog.Validate = () =>
+            {
+                if (ModelParameters.TryParse(definition, field.Text, out parsed, out var error)) return true;
+                ShowError(error);
+                return false;
+            };
+            dialog.AddButton(NewButton("Cancel"));
+            dialog.AddButton(NewButton("Set"));
+            field.SetFocus();
+            try
+            {
+                _app.Run(dialog);
+                return dialog.Result == 1 ? (parsed, true) : null;
+            }
+            finally
+            {
+                dialog.Dispose();
+            }
+        }
+
+        /// <summary>Splits <paramref name="text"/> into lines of at most <paramref name="width"/> characters at spaces.</summary>
+        internal static List<string> Wrap(string text, int width)
+        {
+            var lines = new List<string>();
+            var line = new StringBuilder();
+            foreach (var word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (line.Length > 0 && line.Length + 1 + word.Length > width)
+                {
+                    lines.Add(line.ToString());
+                    line.Clear();
+                }
+                if (line.Length > 0) line.Append(' ');
+                line.Append(word);
+            }
+            if (line.Length > 0) lines.Add(line.ToString());
+            return lines;
         }
 
         /// <summary>

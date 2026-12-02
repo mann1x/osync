@@ -269,6 +269,7 @@ public static class TerminalKeys
             "Esc" => "\x1b",
             "Space" => " ",
             "Backspace" => "\x7f",
+            "Delete" => "\x1b[3~",
             "Up" => "\x1b[A",
             "Down" => "\x1b[B",
             "Right" => "\x1b[C",
