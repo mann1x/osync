@@ -377,4 +377,74 @@ public class ModelDetailTests
         lines[1].Label.Should().Be("Fit");
         lines[1].Text.Should().Be("buffers 83% in VRAM · didn't fit, in RAM: 2.8 GB of buffers on CPU, token embedding (model 16.1 GiB vs 15.1 GiB free on vulkan:amd exceeds 70% fit bound) · in RAM by design: 84 MB pinned");
     }
+
+    // The props of opencoti c14 r19 on a 3090 (xOllama's own test sample, 2026-11-27): Qwen3.6 27B A3B under a
+    // 9000 MiB VRAM target, the automatic MoE cache measured to pay
+    private const string MoEProps = """
+        {"features":["moe_cache_v1","moe_cache_auto_v1","moe_cache_state_v1","device_pci_v1"],
+         "opencoti":{"devices":[{"name":"CUDA0","description":"NVIDIA GeForce RTX 3090","id":"0000:01:00.0","pci":"0000:01:00.0",
+           "moe_cache":{"verdict":"pays","reason":null,"inputs":{"upload_ms":0.310807125,"cpu_ms":0.064222375,"cpu_threads":6,"ram_ms_per_token":35.4356075,
+             "cached_ms_per_token":20.2229276375},"layers_ram_fit":34,"layers_ram_final":41,"cache_mib":2452,"host_expert_mib":13369,"admission":true,
+             "mmap_pageable":false,"profile":{"path":"/h/.llamafile/moe-cache/f335783fc163c1be.mcp","read":false,"warm_experts":0}}}]}}
+        """;
+
+    private const string MoEShow = """{"model_info":{"general.architecture":"qwen35moe","qwen35moe.expert_count":256}}""";
+
+    [Fact]
+    public void MoECache_FromProps_ReadsTheEnginesRecord()
+    {
+        var devices = MoECacheDevice.FromProps(Json(MoEProps))!;
+        devices.Should().ContainSingle();
+        var d = devices[0];
+        d.Device.Should().Be("CUDA0");
+        d.Verdict.Should().Be("pays");
+        d.Reason.Should().BeNull();
+        d.CacheMib.Should().Be(2452);
+        d.HostExpertMib.Should().Be(13369);
+        d.LayersRamFit.Should().Be(34);
+        d.LayersRamFinal.Should().Be(41);
+        d.ProfileRead.Should().BeFalse();
+    }
+
+    [Fact]
+    public void MoECache_Line_SaysWhatTheEngineDecided()
+    {
+        var model = new RunningModel { Name = "q", Size = 20 * GiB, SizeVram = 9 * GiB, ContextLength = 32768 };
+        var lines = ModelDetail.Build(model, "opencoti", null, Json(MoEProps), null, null, Json(MoEShow)).Lines();
+        var moe = lines.Single(l => l.Label == "MoE");
+        moe.Text.Should().Be("cache on (auto: measured to pay), 2.4 GB for 13.1 GB of experts in RAM, 41 expert layers in RAM (fit alone: 34), 20.2 ms/token cached vs 35.4 from RAM · on CUDA0");
+        // right under the Fit line
+        lines.FindIndex(l => l.Label == "MoE").Should().Be(lines.FindIndex(l => l.Label == "Fit") + 1);
+    }
+
+    [Fact]
+    public void MoECache_NoRecord_NoLine()
+    {
+        // an engine without moe_cache_state_v1 (or stock llama.cpp): not readable, so nothing is shown rather than "off"
+        var model = new RunningModel { Name = "q", Size = 20 * GiB, SizeVram = 9 * GiB, ContextLength = 32768 };
+        var lines = ModelDetail.Build(model, "opencoti", null, Json(Props), null, null, Json(MoEShow)).Lines();
+        lines.Should().NotContain(l => l.Label == "MoE");
+    }
+
+    [Fact]
+    public void MoECache_BareOff_ShownOnlyForAModelWithExperts()
+    {
+        const string off = """{"opencoti":{"devices":[{"name":"CUDA0","moe_cache":{"verdict":"off","reason":null}}]}}""";
+        var model = new RunningModel { Name = "q", Size = 20 * GiB, SizeVram = 20 * GiB, ContextLength = 32768 };
+        ModelDetail.Build(model, "opencoti", null, Json(off), null, null, Json(MoEShow)).MoEText().Should().Be("cache off");
+        ModelDetail.Build(model, "opencoti", null, Json(off), null, null, Json(Show)).MoEText().Should().BeNull();
+    }
+
+    [Fact]
+    public void MoECache_WouldNotPay_GivesTheReason_PerDevice()
+    {
+        const string two = """
+            {"opencoti":{"devices":[
+              {"name":"CUDA0","moe_cache":{"verdict":"would_not_pay","reason":"upload slower than the CPU"}},
+              {"name":"CUDA1","moe_cache":{"verdict":"multi_gpu"}}]}}
+            """;
+        var model = new RunningModel { Name = "q", Size = 20 * GiB, SizeVram = 9 * GiB, ContextLength = 32768 };
+        ModelDetail.Build(model, "opencoti", null, Json(two), null, null, null).MoEText().Should().Be(
+            "CUDA0: cache off (auto: measured not to pay), upload slower than the CPU · CUDA1: cache off (auto sizing is for one GPU: set a size with tweak --moe-cache)");
+    }
 }

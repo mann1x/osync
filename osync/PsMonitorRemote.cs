@@ -793,7 +793,7 @@ public partial class PsMonitorUI
         return (vram, $"[{color}]{Markup.Escape(ModelDetail.Gb(split.Ram))} {pct}[/]");
     }
 
-    /// <summary>The selected model's details: at most six lines under the models table, each cut to the width.</summary>
+    /// <summary>The selected model's details: at most seven lines under the models table, each cut to the width.</summary>
     private static void RenderModelDetail(IAnsiConsole console, ModelDetail detail, List<(string Label, string Text)> lines, int width)
     {
         var labelWidth = Math.Max(6, lines.Max(l => l.Label.Length));

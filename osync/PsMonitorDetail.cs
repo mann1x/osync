@@ -82,6 +82,93 @@ internal sealed record GpuProcessMemory(double? DedicatedMib, double? SharedMib,
 }
 
 /// <summary>
+/// The engine's record of the MoE expert cache on one device (opencoti moe_cache_state_v1, props
+/// opencoti.devices[].moe_cache; xOllama 0.40.21+ also lists it in /api/ps as moe_cache). A null field was not reported.
+/// </summary>
+internal sealed record MoECacheDevice(string Device, string Verdict)
+{
+    public string? Reason { get; init; }
+    public long? CacheMib { get; init; }
+    public long? HostExpertMib { get; init; }
+    public long? LayersRamFit { get; init; }
+    public long? LayersRamFinal { get; init; }
+    public double? RamMsPerToken { get; init; }
+    public double? CachedMsPerToken { get; init; }
+    public bool? ProfileRead { get; init; }
+    public long? WarmExperts { get; init; }
+
+    /// <summary>The devices of props opencoti.devices[] that carry a moe_cache record; null when none does.</summary>
+    public static List<MoECacheDevice>? FromProps(JsonElement? props)
+    {
+        if (props is not { ValueKind: JsonValueKind.Object } p || !p.TryGetProperty("opencoti", out var oc) || oc.ValueKind != JsonValueKind.Object ||
+            !oc.TryGetProperty("devices", out var devs) || devs.ValueKind != JsonValueKind.Array)
+            return null;
+        var list = new List<MoECacheDevice>();
+        foreach (var dev in devs.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Object))
+        {
+            if (!dev.TryGetProperty("moe_cache", out var m) || m.ValueKind != JsonValueKind.Object) continue;
+            var inputs = m.TryGetProperty("inputs", out var i) && i.ValueKind == JsonValueKind.Object ? i : (JsonElement?)null;
+            var profile = m.TryGetProperty("profile", out var pr) && pr.ValueKind == JsonValueKind.Object ? pr : (JsonElement?)null;
+            list.Add(new MoECacheDevice(S(dev, "name") ?? "", S(m, "verdict") ?? "")
+            {
+                Reason = S(m, "reason"),
+                CacheMib = L(m, "cache_mib"),
+                HostExpertMib = L(m, "host_expert_mib"),
+                LayersRamFit = L(m, "layers_ram_fit"),
+                LayersRamFinal = L(m, "layers_ram_final"),
+                RamMsPerToken = inputs is { } i1 ? D(i1, "ram_ms_per_token") : null,
+                CachedMsPerToken = inputs is { } i2 ? D(i2, "cached_ms_per_token") : null,
+                ProfileRead = profile is { } p1 && p1.TryGetProperty("read", out var r) && r.ValueKind is JsonValueKind.True or JsonValueKind.False ? r.GetBoolean() : null,
+                WarmExperts = profile is { } p2 ? L(p2, "warm_experts") : null,
+            });
+        }
+        return list.Count > 0 ? list : null;
+
+        static string? S(JsonElement e, string n) => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        static long? L(JsonElement e, string n) => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? (v.TryGetInt64(out var x) ? x : (long)v.GetDouble()) : null;
+        static double? D(JsonElement e, string n) => e.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+    }
+
+    /// <summary>What the engine did with the cache on this device, in a few words (xOllama's `xollama ps` verdicts).</summary>
+    public string VerdictText() => Verdict switch
+    {
+        "pays" => "on (auto: measured to pay)",
+        "explicit" => "on (fixed size)",
+        "would_not_pay" => "off (auto: measured not to pay)",
+        "probe_failed" => "off (auto: the measurement could not run)",
+        "live_pending" => "on (first load with this engine: measured while serving, the next load decides)",
+        "bench_pending" => "deciding (the first load measures the cache)",
+        "bench" => "measuring (bench run with the cache)",
+        "multi_gpu" => "off (auto sizing is for one GPU: set a size with tweak --moe-cache)",
+        "off" => "off",
+        "" => "?",
+        var v => v.Replace('_', ' '),
+    };
+
+    /// <summary>The verdict and what the engine measured or placed, as one line's worth.</summary>
+    public string Text()
+    {
+        var parts = new List<string> { VerdictText() };
+        if (CacheMib is > 0 and var cache)
+            parts.Add($"{ModelDetail.Gb(cache << 20)}" + (HostExpertMib is > 0 and var host ? $" for {ModelDetail.Gb(host << 20)} of experts in RAM" : ""));
+        else if (HostExpertMib is > 0 and var host2)
+            parts.Add($"{ModelDetail.Gb(host2 << 20)} of experts in RAM");
+        if (LayersRamFinal is { } final)
+            parts.Add($"{final} expert layers in RAM" + (LayersRamFit is { } fit && fit != final ? $" (fit alone: {fit})" : ""));
+        if (CachedMsPerToken is { } cached && RamMsPerToken is { } ram)
+            parts.Add(string.Create(CultureInfo.InvariantCulture, $"{cached:F1} ms/token cached vs {ram:F1} from RAM"));
+        if (ProfileRead == true && WarmExperts is { } warm)
+            parts.Add($"warm start {warm} experts");
+        if (Reason is { Length: > 0 } why && Verdict is not ("pays" or "explicit"))
+            parts.Add(why);
+        return string.Join(", ", parts);
+    }
+
+    /// <summary>Nothing to say beyond "off": no cache asked for, none made, no reason given.</summary>
+    public bool IsBareOff => Verdict == "off" && Reason is not { Length: > 0 } && CacheMib is not > 0 && HostExpertMib is not > 0;
+}
+
+/// <summary>
 /// Everything the detail box shows for the selected model, read from /api/ps, /api/xollama/system, /api/show and the
 /// engine (/api/engine props, kv, slots). A null field was not reported: it is shown as such, never as 0.
 /// </summary>
@@ -169,6 +256,12 @@ internal sealed record ModelDetail
     public int? CtxCheckpoints { get; init; }
     public string? Sampling { get; init; }
 
+    // MoE expert cache
+    /// <summary>The engine's MoE cache record per device (opencoti moe_cache_state_v1); null when it keeps none.</summary>
+    public List<MoECacheDevice>? MoECache { get; init; }
+    /// <summary>The model's expert count (model_info {arch}.expert_count): above 0 for a mixture-of-experts model.</summary>
+    public long? ExpertCount { get; init; }
+
     /// <summary>Whether the engine answered props (opencoti or llama.cpp): without it only the server's figures are known.</summary>
     public bool EngineRead { get; init; }
 
@@ -208,6 +301,7 @@ internal sealed record ModelDetail
                 ThinkBudget = Str(s, "think_budget"),
                 ThinkBudgetTokens = Int(s, "think_budget_tokens"),
                 ContextTrained = info != null ? ArchLong(info, "context_length") : null,
+                ExpertCount = info != null ? ArchLong(info, "expert_count") : null,
             };
             // xOllama's drafter (built-in MTP head or a separate draft model), as configured
             if (s.TryGetProperty("drafter", out var dr) && dr.ValueKind == JsonValueKind.Object)
@@ -235,6 +329,7 @@ internal sealed record ModelDetail
             // stock llama.cpp: its slot count
             if (Int(p, "total_slots") is { } total) d = d with { SlotsLive = (int)total };
 
+            d = d with { MoECache = MoECacheDevice.FromProps(p) };
             if (Obj(p, "opencoti") is { } oc)
             {
                 if (Obj(oc, "kv") is { } okv)
@@ -452,7 +547,7 @@ internal sealed record ModelDetail
 
     // ---- formatting (pure, unit-tested) ----
 
-    /// <summary>The box's lines, at most six, each as (label, text): plain text, escaped and colored by the renderer.</summary>
+    /// <summary>The box's lines, at most seven, each as (label, text): plain text, escaped and colored by the renderer.</summary>
     public List<(string Label, string Text)> Lines()
     {
         var lines = new List<(string, string)>();
@@ -482,6 +577,8 @@ internal sealed record ModelDetail
         lines.Add(("Memory", string.Join(" · ", mem)));
         if (EngineRead && FitText() is { } fit)
             lines.Add(("Fit", fit));
+        if (EngineRead && MoEText() is { } moe)
+            lines.Add(("MoE", moe));
 
         if (!EngineRead)
         {
@@ -553,8 +650,24 @@ internal sealed record ModelDetail
         return lines.Take(MaxLines).ToList();
     }
 
-    /// <summary>The most lines the box shows.</summary>
-    public const int MaxLines = 6;
+    /// <summary>The most lines the box shows (the MoE line is the seventh, only for a model with experts).</summary>
+    public const int MaxLines = 7;
+
+    /// <summary>
+    /// The MoE expert cache, as the engine recorded it per device: what it decided and why, the cache's size, the
+    /// expert weights left in RAM and the measurements behind the decision. A device with nothing to say (verdict off,
+    /// no size, no reason) is shown as "cache off" only for a model with experts. Null when the engine keeps no record.
+    /// </summary>
+    public string? MoEText()
+    {
+        if (MoECache is not { Count: > 0 } devices) return null;
+        var shown = devices.Where(x => !x.IsBareOff).ToList();
+        if (shown.Count == 0)
+            return ExpertCount is > 0 ? "cache off" : null;
+        if (shown.Count == 1)
+            return $"cache {shown[0].Text()}" + (shown[0].Device.Length > 0 ? $" · on {shown[0].Device}" : "");
+        return string.Join(" · ", shown.Select(x => (x.Device.Length > 0 ? $"{x.Device}: " : "") + "cache " + x.Text()));
+    }
 
     /// <summary>
     /// What was meant for VRAM and how much of it is there: the engine's buffers (weights, KV, compute) and the KV
