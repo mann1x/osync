@@ -1,3 +1,4 @@
+using Spectre.Console;
 using System.Text.Json;
 using FluentAssertions;
 using osync;
@@ -226,6 +227,61 @@ public class ModelDetailTests
         PsMonitorUI.MemoryCells(new MemorySplit(8 * GiB, 2 * GiB), false).Should().Be(("[green]8.0 GB[/]", "[yellow]2.0 GB 20%[/]"));
         PsMonitorUI.MemoryCells(new MemorySplit(8 * GiB, 2 * GiB), true).Ram.Should().Be("[red]2.0 GB 20%[/]");
         PsMonitorUI.MemoryCells(new MemorySplit(1000 * GiB, GiB / 2), false).Ram.Should().Be("[dim]512 MB <1%[/]");
+    }
+
+    // pandorum, xOllama 0.40.21 on Windows conhost, 2026-12-11: "unknown" wrapped to "unknow/n" in a fixed 6-wide Quant
+    private static readonly string[] Headers = ["Model", "ID", "Param", "Quant", "Engine", "VRAM", "RAM", "Context", "Slots", "tok/s", "Expires"];
+    private static readonly string[] PandorumRow =
+    [
+        "", "[dim]af6409cf5cef[/]", "[white]27.3B[/]", "[white]unknown[/]", "[white]opencoti[/]", "[green]11.5 GB[/]",
+        "[yellow]12.0 GB 100%[/]", "[white]128000[/]", "[orange1]1/4[/]", "[aqua]0.0[/]", "[yellow]4m 59s[/]",
+    ];
+
+    [Fact]
+    public void ColumnWidths_FitContentAndModelTakesTheRest()
+    {
+        var widths = PsMonitorUI.ColumnWidths(Headers, [PandorumRow], 190, out var showId);
+        showId.Should().BeTrue();
+        widths[3].Should().Be("unknown".Length);
+        widths[6].Should().Be("12.0 GB 100%".Length);
+        widths[7].Should().Be("Context".Length);
+        (widths.Sum() + 3 * widths.Length + 1).Should().Be(190);
+    }
+
+    [Fact]
+    public void ColumnWidths_Narrow_DropsIdThenOverflowsOnlyWhenModelHitsItsMinimum()
+    {
+        var widths = PsMonitorUI.ColumnWidths(Headers, [PandorumRow], 120, out var showId);
+        showId.Should().BeFalse();
+        (widths.Sum() - widths[1] + 3 * (widths.Length - 1) + 1).Should().Be(120);
+
+        PsMonitorUI.ColumnWidths(Headers, [PandorumRow], 60, out _)[0].Should().Be(16);
+    }
+
+    [Theory]
+    [InlineData(190)]
+    [InlineData(150)]
+    [InlineData(120)]
+    public void ModelsTable_NoColumnWraps(int width)
+    {
+        var widths = PsMonitorUI.ColumnWidths(Headers, [PandorumRow], width, out var showId);
+        var console = Spectre.Console.AnsiConsole.Create(new Spectre.Console.AnsiConsoleSettings
+        {
+            Ansi = Spectre.Console.AnsiSupport.No, ColorSystem = Spectre.Console.ColorSystemSupport.NoColors,
+            Out = new Spectre.Console.AnsiConsoleOutput(new StringWriter()),
+        });
+        console.Profile.Width = width;
+        var table = new Spectre.Console.Table { Expand = true };
+        var keep = Enumerable.Range(0, Headers.Length).Where(i => showId || i != 1).ToList();
+        foreach (var i in keep)
+            table.AddColumn(new Spectre.Console.TableColumn(Headers[i]) { Width = widths[i], NoWrap = true });
+        var row = (string[])PandorumRow.Clone();
+        row[0] = PsMonitorUI.TruncateString("omnimergeloop-v6-tb-192k:iq2_xxs", widths[0]);
+        table.AddRow(keep.Select(i => row[i]).ToArray());
+        console.Write(table);
+        var lines = ((StringWriter)console.Profile.Out.Writer).ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        lines.Should().HaveCount(5, "a header, a row and three borders: nothing wrapped");
+        string.Join("\n", lines).Should().Contain("unknown").And.Contain("12.0 GB 100%");
     }
 
     // solidpc, xOllama 0.40.16-xollama.2 on Linux, 2026-11-21: an embedding model on opencoti. The OS's GPU memory is

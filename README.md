@@ -1564,6 +1564,11 @@ osync mv qwen2 qwen2-7b:dev
 
 ## Changelog
 
+v1.4.12
+
+**Fixed**
+- **psmonitor's model columns no longer wrap**: every column of the models table but Model is as wide as its header or its widest value, so a Quant of `unknown` or a RAM of `12.0 GB 100%` stays on one line; Model takes the rest of the width and its name is cut to fit (the ID column goes first when the name would get less than 30 characters)
+
 v1.4.11
 
 **New**
