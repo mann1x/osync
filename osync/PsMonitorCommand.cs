@@ -562,7 +562,7 @@ public partial class PsMonitorUI
     }
 
     // Helper methods
-    private static string TruncateString(string str, int maxLength)
+    internal static string TruncateString(string str, int maxLength)
     {
         if (string.IsNullOrEmpty(str) || str.Length <= maxLength)
             return str ?? "";

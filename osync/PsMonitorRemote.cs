@@ -710,35 +710,24 @@ public partial class PsMonitorUI
             .Title(new TableTitle(title))
             .Expand();
 
-        // Column widths are content widths: each column adds 2 of padding and 1 of border, plus the last border
-        var fixedColumns = new[] { 12, 8, 6, 8, 8, 10, 7 }.Sum() + 9 + (xollama ? 5 + 7 : 0);
-        var columnCount = 1 + 8 + (xollama ? 2 : 0);
-        var nameWidth = width - fixedColumns - 3 * columnCount - 1;
-        // The model name matters more than its ID: the ID goes first when the name would not fit
-        var showId = nameWidth >= 30;
-        if (!showId) nameWidth += 12 + 3;
-        nameWidth = Math.Max(16, nameWidth);
-        table.AddColumn(new TableColumn("[bold]Model[/]").Width(nameWidth).NoWrap());
-        if (showId) table.AddColumn(new TableColumn("[bold]ID[/]").Centered().Width(12));
-        table.AddColumn(new TableColumn("[bold]Param[/]").Centered().Width(8))
-            .AddColumn(new TableColumn("[bold]Quant[/]").Centered().Width(6))
-            .AddColumn(new TableColumn(xollama ? "[bold]Engine[/]" : "[bold]Runner[/]").Centered().Width(8))
-            .AddColumn(new TableColumn("[bold]VRAM[/]").RightAligned().Width(8).NoWrap())
-            .AddColumn(new TableColumn("[bold]RAM[/]").RightAligned().Width(10).NoWrap())
-            .AddColumn(new TableColumn("[bold]Context[/]").Centered().Width(7));
-        if (xollama)
+        // Every column but Model is as wide as its header or widest cell, so none of them wraps ("unknown" in Quant,
+        // "12.3 GB 100%" in RAM); Model takes what is left and its names are cut to fit.
+        var headers = new List<(string Title, Justify Align)>
         {
-            table.AddColumn(new TableColumn("[bold]Slots[/]").Centered().Width(5))
-                .AddColumn(new TableColumn("[bold]tok/s[/]").Centered().Width(7));
-        }
-        table.AddColumn(new TableColumn("[bold]Expires[/]").Centered().Width(9));
+            ("Model", Justify.Left), ("ID", Justify.Center), ("Param", Justify.Center), ("Quant", Justify.Center),
+            (xollama ? "Engine" : "Runner", Justify.Center), ("VRAM", Justify.Right), ("RAM", Justify.Right),
+            ("Context", Justify.Center),
+        };
+        if (xollama)
+            headers.AddRange([("Slots", Justify.Center), ("tok/s", Justify.Center)]);
+        headers.Add(("Expires", Justify.Center));
 
+        // Cells as markup, the model name still plain (it is cut once its width is known)
+        var rows = new List<(string Name, bool Selected, string[] Cells)>();
         if (connected && loaded is { Count: > 0 })
         {
             foreach (var model in loaded)
             {
-                var name = model.Name ?? "";
-                if (name.Length > nameWidth - 2) name = TruncateString(name, nameWidth - 2);
                 RemoteEngineStats? stats = null;
                 data?.Engine.TryGetValue(model.Name ?? "", out stats);
 
@@ -746,11 +735,10 @@ public partial class PsMonitorUI
 
                 var runner = xollama ? stats?.Engine ?? "" : model.Runner ?? "";
                 var ctx = model.ContextLength > 0 ? model.ContextLength.ToString() : model.Details?.Format == "media" ? "media" : "N/A";
-                var row = new List<string>
+                var cells = new List<string>
                 {
-                    _selectedOnSecondary == secondary && string.Equals(model.Name, _selectedModel, StringComparison.OrdinalIgnoreCase)
-                        ? $"[black on aqua]{Markup.Escape(name)}[/]"
-                        : $"[white]{Markup.Escape(name)}[/]",
+                    "",
+                    $"[dim]{GetShortDigest(model.Digest)}[/]",
                     $"[white]{Markup.Escape(model.Details?.ParameterSize is { Length: > 0 } p ? p : "N/A")}[/]",
                     $"[white]{Markup.Escape(model.Details?.QuantizationLevel is { Length: > 0 } q ? q : "-")}[/]",
                     $"[white]{Markup.Escape(runner.Length > 0 ? runner : "-")}[/]",
@@ -763,20 +751,56 @@ public partial class PsMonitorUI
                     var slots = stats?.SlotsTotal is { } total ? $"{stats.SlotsBusy ?? 0}/{total}" : "-";
                     if (stats?.PressureActive == true)
                         slots = $"[red]{slots}![/]";  // the engine is refusing bookings right now
-                    row.Add(stats?.SlotsBusy > 0 ? $"[orange1]{slots}[/]" : $"[white]{slots}[/]");
-                    row.Add(stats?.TokensPerSecond is { } tps ? $"[aqua]{tps:F1}[/]" : "[dim]-[/]");
+                    cells.Add(stats?.SlotsBusy > 0 ? $"[orange1]{slots}[/]" : $"[white]{slots}[/]");
+                    cells.Add(stats?.TokensPerSecond is { } tps ? $"[aqua]{tps:F1}[/]" : "[dim]-[/]");
                 }
-                row.Add($"[yellow]{FormatUntil(model.ExpiresAt)}[/]");
-                if (showId) row.Insert(1, $"[dim]{GetShortDigest(model.Digest)}[/]");
-                table.AddRow(row.ToArray());
+                cells.Add($"[yellow]{FormatUntil(model.ExpiresAt)}[/]");
+                rows.Add((model.Name ?? "",
+                    _selectedOnSecondary == secondary && string.Equals(model.Name, _selectedModel, StringComparison.OrdinalIgnoreCase),
+                    cells.ToArray()));
+            }
+        }
+
+        var widths = ColumnWidths(headers.Select(h => h.Title).ToList(), rows.Select(r => r.Cells).ToList(), width, out var showId);
+        for (var i = 0; i < headers.Count; i++)
+        {
+            if (i == 1 && !showId) continue;
+            table.AddColumn(new TableColumn($"[bold]{headers[i].Title}[/]") { Alignment = headers[i].Align }.Width(widths[i]).NoWrap());
+        }
+
+        if (rows.Count > 0)
+        {
+            foreach (var (fullName, selected, cells) in rows)
+            {
+                var name = fullName.Length > widths[0] ? TruncateString(fullName, widths[0]) : fullName;
+                cells[0] = selected ? $"[black on aqua]{Markup.Escape(name)}[/]" : $"[white]{Markup.Escape(name)}[/]";
+                table.AddRow(showId ? cells : cells.Where((_, i) => i != 1).ToArray());
             }
         }
         else
         {
-            table.AddRow(Enumerable.Range(0, columnCount - (showId ? 0 : 1)).Select(i => i == 0 ? "[dim]No models loaded[/]" : "[dim]-[/]").ToArray());
+            table.AddRow(Enumerable.Range(0, headers.Count - (showId ? 0 : 1)).Select(i => i == 0 ? "[dim]No models loaded[/]" : "[dim]-[/]").ToArray());
         }
 
         console.Write(table);
+    }
+
+    /// <summary>
+    /// Content widths of the models table's columns (Model first, ID second): every column but Model as wide as its
+    /// header or widest cell (markup removed), Model the rest of <paramref name="width"/>. Each column adds 2 of padding
+    /// and 1 of border, plus the last border. The ID goes first when the name would get less than 30, and Model never
+    /// gets less than 16 (the table then overflows: the terminal is too narrow for the other columns).
+    /// </summary>
+    internal static int[] ColumnWidths(IReadOnlyList<string> headers, IReadOnlyList<string[]> rows, int width, out bool showId)
+    {
+        var widths = new int[headers.Count];
+        for (var i = 1; i < headers.Count; i++)
+            widths[i] = Math.Max(headers[i].Length, rows.Select(r => Markup.Remove(r[i]).Length).DefaultIfEmpty(0).Max());
+        widths[0] = width - widths.Skip(1).Sum() - 3 * headers.Count - 1;
+        showId = widths[0] >= 30;
+        if (!showId) widths[0] += widths[1] + 3;
+        widths[0] = Math.Max(16, widths[0]);
+        return widths;
     }
 
     /// <summary>
