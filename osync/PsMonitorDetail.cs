@@ -505,14 +505,16 @@ internal sealed record ModelDetail
 
         // KV cache
         var kv = new List<string>();
-        if (TypeK != null || TypeV != null)
+        // a KVarN cache reports its records' storage tensor (i8, 2-8 bit packed) as the type: the width is not reported
+        if (KvArn) kv.Add("type KVarN");
+        else if (TypeK != null || TypeV != null)
         {
-            var types = $"{TypeK ?? "?"}/{TypeV ?? "?"}";
+            // the cache types as the engine names them (q8_0, f16, ...), labeled so they read as the KV cache's type
+            var types = $"type K {TypeK ?? "?"} / V {TypeV ?? "?"}";
             if ((TypeKTail != null && TypeKTail != TypeK) || (TypeVTail != null && TypeVTail != TypeV))
-                types += $" (tail {TypeKTail ?? "?"}/{TypeVTail ?? "?"})";
+                types += $" (tail K {TypeKTail ?? "?"} / V {TypeVTail ?? "?"})";
             kv.Add(types);
         }
-        else if (KvArn) kv.Add("KVarN");
         if (KvBytes is { } kb) kv.Add($"~{Gb((long)kb)}");
         if (RsBytes is { } rs) kv.Add($"state {Gb((long)rs)}");
         var cells = Cells ?? (Context > 0 ? Context : null);
@@ -520,6 +522,8 @@ internal sealed record ModelDetail
             kv.Add($"{cells} cells" + (CellsUsed != null ? $", {CellsUsed} used" : "") + (CellsFree != null ? $", {CellsFree} free" : ""));
         if (FullyResident == true && (LayersSpilling ?? 0) == 0)
             kv.Add("all in VRAM");
+        else if (PartialCells)
+            kv.Add($"{CellsResident} of {Cells} cells in VRAM");
         else if (LayersSpilling is > 0)
             kv.Add(KvLayers is > 0 ? $"{LayersSpilling}/{KvLayers} layers spill" : $"{LayersSpilling} layers spill");
         if (ResidencyMode != null)
@@ -554,6 +558,12 @@ internal sealed record ModelDetail
     }
 
     /// <summary>The most lines the box shows.</summary>
+    /// <summary>The engine keeps only part of the KV cells on the GPU (a position window over every layer).</summary>
+    /// When whole layers spill, the resident cells match the layers left on the GPU and the layers tell it better.
+    private bool PartialCells => Cells is > 0 && CellsResident is > 0 && CellsResident < Cells
+        && !(KvLayers is > 0 && LayersSpilling is { } spill
+             && Math.Abs((double)CellsResident.Value / Cells.Value - (double)(KvLayers.Value - spill) / KvLayers.Value) < 0.01);
+
     public const int MaxLines = 6;
 
     /// <summary>
@@ -576,8 +586,14 @@ internal sealed record ModelDetail
             if (onCpu > 0) pushed.Add($"{Gb(onCpu)} of buffers on CPU");
         }
 
-        // The KV cache: its layers (or cells) on the GPU
-        if (KvLayers is > 0 && LayersSpilling is { } spill)
+        // The KV cache: its layers (or cells) on the GPU. A position window keeps part of every layer's cells on the GPU,
+        // so its "spilling" layers are still mostly in VRAM: the cells say how much
+        if (PartialCells)
+        {
+            parts.Add($"KV {Pct(CellsResident!.Value * 100.0 / Cells!.Value)} in VRAM");
+            pushed.Add($"{Cells - CellsResident} KV cells");
+        }
+        else if (KvLayers is > 0 && LayersSpilling is { } spill)
         {
             var onGpu = Math.Max(0, KvLayers.Value - spill);
             parts.Add($"KV {Pct(onGpu * 100.0 / KvLayers.Value)} in VRAM ({onGpu}/{KvLayers} layers)");
