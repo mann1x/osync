@@ -1567,6 +1567,8 @@ osync mv qwen2 qwen2-7b:dev
 v1.4.12
 
 **Fixed**
+- **psmonitor model details name the KV cache type**: the KV line reads `type K q8_0 / V q8_0` (with `tail K … / V …` when the window's tail differs) instead of a bare `q8_0/q8_0`, and a KVarN cache shows `type KVarN` instead of `i8/i8` (opencoti reports the packed records' `i8` storage tensors as the type; the KVarN width is not reported)
+- **psmonitor counts a position window's KV in VRAM by cells**: when the engine keeps part of every layer's cells on the GPU, the Fit line says `KV 59% in VRAM` and the KV line `112896 of 192000 cells in VRAM`, instead of `KV 0% in VRAM (0/16 layers)` and `16/16 layers spill`
 - **psmonitor's model columns no longer wrap**: every column of the models table but Model is as wide as its header or its widest value, so a Quant of `unknown` or a RAM of `12.0 GB 100%` stays on one line; Model takes the rest of the width and its name is cut to fit (the ID column goes first when the name would get less than 30 characters)
 
 v1.4.11

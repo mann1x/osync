@@ -163,7 +163,7 @@ public class ModelDetailTests
         lines.Select(l => l.Label).Should().Equal("Memory", "Fit", "KV", "Slots", "MTP", "opencoti");
         lines[0].Text.Should().Be("VRAM 21.9 GB (95%) · RAM 1.1 GB (5%) · not spilled · engine buffers 20.9 GB");
         lines[1].Text.Should().Be("buffers 100% in VRAM · KV 100% in VRAM (16/16 layers) · nothing pushed to RAM · in RAM by design: 1.0 GB pinned, prompt cache 2.0 GB");
-        lines[2].Text.Should().Be("q8_0/q8_0 · ~4.2 GB · state 538 MB · 131072 cells, 26556 used, 8512 free · all in VRAM · window auto");
+        lines[2].Text.Should().Be("type K q8_0 / V q8_0 · ~4.2 GB · state 538 MB · 131072 cells, 26556 used, 8512 free · all in VRAM · window auto");
         lines[3].Text.Should().Be("1 busy of 1 (max 4) · elastic: saturated, hold · prefill 26048/26560 (98%) · context 131072 of 262144");
         lines[4].Text.Should().Be("draft-mtp (nextn, attached) · up to 4 tokens · 75% accepted");
         lines[5].Text.Should().Be("DCA off · PolyKV pools off · prompt cache 2.0 GB, 8 checkpoints · sampling on cpu · think medium (32768 tokens)");
@@ -365,7 +365,7 @@ public class ModelDetailTests
         var lines = d.Lines();
         lines[0].Text.Should().Be("VRAM 17.9 GB (95%) · RAM 988 MB (5%) · on CUDA0 · not spilled · engine buffers 17.1 GB");
         lines[1].Text.Should().Be("buffers 100% in VRAM · KV 100% in VRAM (5/5 layers) · drafter 432 MB · nothing pushed to RAM · in RAM by design: 902 MB pinned, prompt cache 2.0 GB");
-        lines[2].Text.Should().Be("q8_0/q8_0 · ~818 MB · 32768 cells, 85 used, 32768 free · all in VRAM · window auto");
+        lines[2].Text.Should().Be("type K q8_0 / V q8_0 · ~818 MB · 32768 cells, 85 used, 32768 free · all in VRAM · window auto");
         lines[3].Text.Should().Be("0 busy of 1 (max 4) · elastic: idle slot available · last 79.5 tok/s · context 32768 of 262144");
         lines[4].Text.Should().Be("draft-assistant (assistant, attached) · gemma4-assistant 419.71M Q8_0 · up to 2 tokens · 54% accepted");
     }
@@ -391,6 +391,30 @@ public class ModelDetailTests
         var model = new RunningModel { Name = "q", Size = 4L * GiB, SizeVram = 3L * GiB };
         ModelDetail.Build(model, "opencoti", null, props, null, null, null).FitText()
             .Should().Be("buffers 75% in VRAM · KV 25% in VRAM · didn't fit, in RAM: 1.0 GB of buffers on CPU, 750 KV cells");
+    }
+
+    [Fact]
+    public void Kv_KVarNShowsItsNameNotTheI8StorageType()
+    {
+        // opencoti's KVarN cache reports its packed records' storage tensor (i8) as type_k/type_v
+        var props = Json("""{"opencoti":{"kv":{"effective":{"type_k":"i8","type_v":"i8","type_k_tail":"i8","type_v_tail":"i8","n_cells":192000,"n_cells_resident":112896,"n_layers_spilling":16,"fully_resident":false}}}}""");
+        var kv = Json("""{"rolling_kv":{"residency_mode":"auto","engaged":true,"kvarn":true,"layers":16,"layers_spilling":16,"type_k":"i8","type_v":"i8"}}""");
+        var model = new RunningModel { Name = "b", Size = 10L * GiB, SizeVram = 10L * GiB, ContextLength = 192000 };
+        var d = ModelDetail.Build(model, "opencoti", null, props, kv, null, null);
+        var kvLine = d.Lines().Single(l => l.Label == "KV").Text;
+        kvLine.Should().StartWith("type KVarN · ").And.NotContain("i8");
+        // a position window keeps part of every layer's cells on the GPU: 59%, not "0/16 layers"
+        kvLine.Should().Contain("112896 of 192000 cells in VRAM").And.NotContain("layers spill");
+        d.FitText().Should().StartWith("buffers 100% in VRAM · KV 59% in VRAM · didn't fit, in RAM: 79104 KV cells");
+    }
+
+    [Fact]
+    public void Kv_DifferentTailTypesAreLabeled()
+    {
+        var props = Json("""{"opencoti":{"kv":{"effective":{"type_k":"q8_0","type_v":"q4_0","type_k_tail":"f16","type_v_tail":"f16","n_cells":4096}}}}""");
+        var model = new RunningModel { Name = "q", Size = 4L * GiB, SizeVram = 4L * GiB };
+        ModelDetail.Build(model, "opencoti", null, props, null, null, null).Lines().Single(l => l.Label == "KV").Text
+            .Should().StartWith("type K q8_0 / V q4_0 (tail K f16 / V f16) · ");
     }
 
     [Fact]
